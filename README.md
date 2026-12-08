@@ -83,3 +83,41 @@ MIT — انظر [LICENSE](LICENSE).
 
 من **Dagdog Tools** — أدوات صغيرة لمشاكل حقيقية.
 أدواتنا الكاملة: [Gumroad](https://dagdog2.gumroad.com) · [Payhip](https://payhip.com/DagdogTools)
+
+---
+
+## Use it as a GitHub Action
+
+The same fixer also runs in CI. In `check` mode the step fails if the
+fixer would change any file, so with branch protection the merge is
+blocked until the Arabic text is clean. In `fix` mode it rewrites the
+files for you. Either way you get a written report naming every file
+it touched, with the diff.
+
+```yaml
+name: Arabic Text Fixer
+on: [pull_request]
+jobs:
+  arabic-text-fixer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dagdog16-beep/arabic-text-fixer@v1
+        with:
+          files: "**/*.md"
+          mode: check
+          # mode: fix          # rewrite the files instead of failing
+          # reverse: auto      # auto | force | off
+```
+
+Inputs: `files` (default `**/*.md`), `mode` (`check` / `fix`, default
+`check`), `reverse` (`auto` / `force` / `off`, default `auto`),
+`diacritics`, `alef-maksura`, `teh-marbuta` (optional normalizations,
+default `false`), `report` (default `arabic-text-fixer-report.md`).
+Outputs: `verdict` (CLEAN / NEEDS-FIX / FIXED), `files_checked`,
+`files_changed`. The report is uploaded as a workflow artifact on
+every run.
+
+Check mode writes nothing except the report — your files are only
+read. Nothing is executed from the checked files, and the tool itself
+is standard library only, with no dependencies and no network access.

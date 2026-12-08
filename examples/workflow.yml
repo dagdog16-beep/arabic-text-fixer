@@ -1,0 +1,53 @@
+name: Arabic Text Fixer
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  arabic-text-fixer:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the PR
+        uses: actions/checkout@v4
+
+      # Basic use: check every Markdown file in the repo. Arabic text
+      # pasted from PDFs or Word files often arrives broken — shaped
+      # glyphs, reversed lines, split letters, hard wraps. If the fixer
+      # would change any file, this step fails, so with branch
+      # protection ("require status checks") the merge is blocked until
+      # the text is fixed.
+      - name: Check the Arabic text
+        id: gate
+        uses: dagdog16-beep/arabic-text-fixer@v1
+        with:
+          files: "**/*.md"
+          mode: check
+
+      # The verdict is also available as an output for later steps:
+      # - name: Show the verdict
+      #   if: always()
+      #   run: echo "Verdict was ${{ steps.gate.outputs.verdict }}"
+
+      # Narrow it down to just your Arabic docs, if you prefer:
+      # - name: Check only the Arabic docs
+      #   uses: dagdog16-beep/arabic-text-fixer@v1
+      #   with:
+      #     files: "docs/ar/**/*.md docs/ar/**/*.txt"
+      #     mode: check
+
+      # Fix mode rewrites the files in the workspace instead of failing;
+      # a later step (or you, locally) then reviews and commits the diff:
+      # - name: Fix the Arabic text in place
+      #   uses: dagdog16-beep/arabic-text-fixer@v1
+      #   with:
+      #     files: "**/*.md"
+      #     mode: fix
+
+      # Optional normalizations are off by default — they change
+      # spelling, so they are opt-in only:
+      #   diacritics: "true"     # strip Arabic diacritics
+      #   alef-maksura: "true"   # normalize ى to ي
+      #   teh-marbuta: "true"    # normalize ة to ه

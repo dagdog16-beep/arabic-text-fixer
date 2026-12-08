@@ -1,0 +1,216 @@
+name: Arabic Text Fixer
+description: "Fixes Arabic text broken by copying from PDFs: presentation-form glyphs, reversed lines, split letters and tatweel."
+branding:
+  icon: type
+  color: green
+inputs:
+  files:
+    description: "Files or glob patterns to check (space- or comma-separated), e.g. \"docs/**/*.md README.md\""
+    required: false
+    default: "**/*.md"
+  mode:
+    description: "check: fail the step if any file would change (nothing is written). fix: rewrite the files in place with the fixed text"
+    required: false
+    default: "check"
+  reverse:
+    description: "Direction fixing for visually-reversed lines: auto (detect per block), force (reverse every Arabic line), off"
+    required: false
+    default: "auto"
+  diacritics:
+    description: "Also strip Arabic diacritics (optional normalization, off by default in the tool)"
+    required: false
+    default: "false"
+  alef-maksura:
+    description: "Also normalize alef maksura ى to ي (optional normalization — changes spelling)"
+    required: false
+    default: "false"
+  teh-marbuta:
+    description: "Also normalize teh marbuta ة to ه (optional normalization — changes spelling)"
+    required: false
+    default: "false"
+  report:
+    description: "Path of the Markdown report to write"
+    required: false
+    default: "arabic-text-fixer-report.md"
+outputs:
+  verdict:
+    description: "The verdict: CLEAN, NEEDS-FIX (check mode) or FIXED (fix mode)"
+    value: ${{ steps.fix.outputs.verdict }}
+  files_checked:
+    description: "How many files were checked"
+    value: ${{ steps.fix.outputs.files_checked }}
+  files_changed:
+    description: "How many files the fixer would change (check) or rewrote (fix)"
+    value: ${{ steps.fix.outputs.files_changed }}
+runs:
+  using: composite
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    - name: Run Arabic Text Fixer
+      id: fix
+      shell: bash
+      env:
+        FIXER_ACTION_PATH: ${{ github.action_path }}
+        FIXER_FILES: ${{ inputs.files }}
+        FIXER_MODE: ${{ inputs.mode }}
+        FIXER_REVERSE: ${{ inputs.reverse }}
+        FIXER_DIACRITICS: ${{ inputs.diacritics }}
+        FIXER_ALEF_MAKSURA: ${{ inputs.alef-maksura }}
+        FIXER_TEH_MARBUTA: ${{ inputs.teh-marbuta }}
+        FIXER_REPORT: ${{ inputs.report }}
+      run: |
+        python3 - <<'PYEOF'
+        import difflib
+        import glob
+        import importlib.util
+        import os
+        import sys
+
+        # The bundled tool ships as a local web app: it has no file CLI and
+        # no check mode. Its fix engine, fix_text(), is a pure stdlib
+        # function, so this wrapper imports it exactly the way the tool's
+        # own test suite (test_fixer.py) does, and drives it over files.
+        # Importing the module starts nothing: the server only runs from
+        # the tool's main(), which importing never calls.
+        spec = importlib.util.spec_from_file_location(
+            "arabic_text_fixer",
+            os.path.join(os.environ["FIXER_ACTION_PATH"],
+                         "arabic_text_fixer_v1.py"))
+        fx = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fx)
+
+
+        def truthy(v):
+            return str(v).strip().lower() in ("1", "true", "yes", "on")
+
+
+        opts = dict(
+            unshape=True,
+            reverse=os.environ.get("FIXER_REVERSE", "auto"),
+            join_letters=True,
+            merge_lines=True,
+            tatweel=True,
+            diacritics=truthy(os.environ.get("FIXER_DIACRITICS", "false")),
+            alef_maksura=truthy(os.environ.get("FIXER_ALEF_MAKSURA",
+                                               "false")),
+            teh_marbuta=truthy(os.environ.get("FIXER_TEH_MARBUTA",
+                                              "false")))
+        if opts["reverse"] not in ("auto", "force", "off"):
+            opts["reverse"] = "auto"
+        mode = os.environ.get("FIXER_MODE", "check").strip().lower()
+        if mode not in ("check", "fix"):
+            mode = "check"
+        report_path = os.environ.get("FIXER_REPORT",
+                                     "arabic-text-fixer-report.md")
+
+        patterns = [p for p in os.environ.get(
+            "FIXER_FILES", "**/*.md").replace(",", " ").split() if p]
+        found = []
+        for pat in patterns:
+            if os.path.isfile(pat):
+                found.append(pat)
+            else:
+                found.extend(glob.glob(pat, recursive=True))
+        files = sorted({f for f in found if os.path.isfile(f)})
+
+        rows = []
+        diffs = []
+        skipped = []
+        changed = 0
+        for path in files:
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    original = fh.read()
+            except (OSError, UnicodeDecodeError) as exc:
+                skipped.append((path, str(exc)))
+                continue
+            fixed, stats = fx.fix_text(original, opts)
+            # fix_text() never emits a trailing newline and normalizes
+            # CRLF to LF, so the comparison baseline does the same —
+            # a file is only "changed" when the fixer would change
+            # its actual content.
+            baseline = original.replace("\r\n", "\n").replace("\r", "\n")
+            if baseline.endswith("\n"):
+                baseline = baseline[:-1]
+            is_changed = fixed != baseline
+            if is_changed:
+                changed += 1
+                diff = list(difflib.unified_diff(
+                    baseline.split("\n"), fixed.split("\n"),
+                    "current: " + path, "fixed: " + path, lineterm=""))
+                diffs.append((path, diff[:200]))
+                if mode == "fix":
+                    with open(path, "w", encoding="utf-8") as fh:
+                        fh.write(fixed + "\n")
+            if is_changed and mode == "check":
+                status = "WOULD CHANGE"
+            elif is_changed:
+                status = "FIXED"
+            else:
+                status = "clean"
+            rows.append((path, status, stats))
+
+        if changed == 0:
+            verdict = "CLEAN"
+        elif mode == "fix":
+            verdict = "FIXED"
+        else:
+            verdict = "NEEDS-FIX"
+
+        lines = []
+        lines.append("# Arabic Text Fixer — report")
+        lines.append("")
+        lines.append("**Verdict: %s**" % verdict)
+        lines.append("")
+        lines.append("Mode: `%s` · direction fixing: `%s` · files checked: "
+                     "%d · files %s: %d" % (
+                         mode, opts["reverse"], len(rows),
+                         "rewritten" if mode == "fix" else "would change",
+                         changed))
+        lines.append("")
+        lines.append("| File | Result | Chars in → out | Lines in → out |")
+        lines.append("|---|---|---|---|")
+        for path, status, stats in rows:
+            lines.append("| %s | %s | %d → %d | %d → %d |" % (
+                path, status, stats["chars_in"], stats["chars_out"],
+                stats["lines_in"], stats["lines_out"]))
+        for path, reason in skipped:
+            lines.append("| %s | SKIPPED (not readable as UTF-8: %s) | | |"
+                         % (path, reason))
+        if diffs:
+            lines.append("")
+            lines.append("## What would change")
+            for path, diff in diffs:
+                lines.append("")
+                lines.append("### %s" % path)
+                lines.append("")
+                lines.append("```diff")
+                lines.extend(diff)
+                lines.append("```")
+        lines.append("")
+        with open(report_path, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines))
+
+        out = os.environ.get("GITHUB_OUTPUT")
+        if out:
+            with open(out, "a", encoding="utf-8") as fh:
+                fh.write("verdict=%s\n" % verdict)
+                fh.write("files_checked=%d\n" % len(rows))
+                fh.write("files_changed=%d\n" % changed)
+        print("Arabic Text Fixer verdict: %s (%d checked, %d %s)"
+              % (verdict, len(rows), changed,
+                 "rewritten" if mode == "fix" else "would change"))
+        sys.exit(1 if (mode == "check" and changed > 0) else 0)
+        PYEOF
+
+    - name: Upload the report
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: arabic-text-fixer-report
+        path: ${{ inputs.report }}
+        if-no-files-found: ignore
